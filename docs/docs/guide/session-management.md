@@ -52,6 +52,10 @@ The Pydantic `ApiSession` model includes fields such as:
 
 With `enable_auto_reconnect=True` (the default), the client can request a new session and rebuild transport state after a disconnect.
 
+## Token expiry
+
+When the session token is about to expire, the client authenticates again before the next HTTP request. The socket stays connected.
+
 ## Practical guidance
 
 - Treat the session as runtime state owned by the client.

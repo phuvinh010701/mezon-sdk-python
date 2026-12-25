@@ -57,7 +57,7 @@ class TestWebSocketAdapterPb:
         adapter._socket = AsyncMock()
         adapter._socket.state = State.OPEN
 
-        with pytest.raises(ValueError, match="Invalid message type"):
+        with pytest.raises(TypeError, match="Invalid message type"):
             await adapter.send("bad-message")
 
     @pytest.mark.asyncio

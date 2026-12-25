@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -177,25 +177,18 @@ class TestMezonApi:
             state=5,
             cursor="v",
         )
-        with (
-            patch(
-                "mezon.api.mezon_api.api_pb2.UpdateRoleRequest", return_value=Mock()
-            ) as update_role_request,
-            patch(
-                "mezon.api.mezon_api.encode_protobuf", return_value=b"encoded-role"
-            ) as encode_protobuf_mock,
-        ):
-            await api.update_role(
-                "token",
-                7,
-                {
-                    "title": "admin",
-                    "color": "#fff",
-                    "display_online": 1,
-                    "allow_mention": 1,
-                    "clan_id": 9,
-                },
-            )
+        updated = await api.update_role(
+            "token",
+            7,
+            {
+                "title": "admin",
+                "color": "#fff",
+                "display_online": 1,
+                "allow_mention": 1,
+                "clan_id": 9,
+                "active_permission_ids": [4, 5],
+            },
+        )
 
         await api.list_roles("token", clan_id=3, limit=10, state=2, cursor="r")
 
@@ -204,18 +197,16 @@ class TestMezonApi:
         assert voice_request.channel_id == 2
         assert voice_request.cursor == "v"
 
-        update_role_request.assert_called_once_with(
-            role_id=7,
-            title="admin",
-            color="#fff",
-            role_icon="",
-            description="",
-            display_online=1,
-            allow_mention=1,
-            clan_id=9,
-        )
-        encode_protobuf_mock.assert_called_once()
-        assert api.call_api.await_args_list[1].kwargs["body"] == b"encoded-role"
+        role_request = api_pb2.UpdateRoleRequest()
+        role_request.ParseFromString(api.call_api.await_args_list[1].kwargs["body"])
+        assert updated is True
+        assert role_request.role_id == 7
+        assert role_request.title.value == "admin"
+        assert role_request.color.value == "#fff"
+        assert not role_request.HasField("description")
+        assert role_request.display_online == 1
+        assert role_request.clan_id == 9
+        assert list(role_request.active_permission_ids) == [4, 5]
 
         role_list_request = api_pb2.RoleListEventRequest()
         role_list_request.ParseFromString(

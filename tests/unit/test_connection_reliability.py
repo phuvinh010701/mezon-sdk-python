@@ -17,6 +17,7 @@ import mezon.client as client_module
 from mezon import MezonClient
 from mezon.api.mezon_api import MezonApi
 from mezon.constants import Events
+from mezon.exceptions import ServerError
 from mezon.managers.cache import CacheManager
 from mezon.managers.event import EventManager
 from mezon.models import ApiClanDesc
@@ -141,7 +142,7 @@ class TestChannelsAndEphemeral:
 
         async def refuse_second(envelope):
             if envelope.channel_join.channel_id == 2:
-                raise Exception("refused")
+                raise ServerError(3, "refused")
 
         socket._send_with_cid = AsyncMock(side_effect=refuse_second)
         await socket.rejoin_channels()

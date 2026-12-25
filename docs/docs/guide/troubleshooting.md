@@ -76,6 +76,16 @@ If you hit local DB issues:
 - avoid deleting the DB while the bot is running
 - prefer one runtime owner per local cache path if you suspect file locking issues
 
+## Handling request errors
+
+Requests sent over the socket raise these exceptions, all available from `mezon`:
+
+- `ServerError`: the server refused the request; see `code` and `message`
+- `SocketNotConnectedError`: the socket is not connected, or was lost before the response (also a `ConnectionError`)
+- `UnexpectedResponseError`: the response was not the expected one
+
+A request without a response in time raises `TimeoutError`.
+
 ## Reconnect-related confusion
 
 When reconnect occurs, managers are rebuilt from a fresh session. Keep your app logic attached to the long-lived `client` object rather than storing stale low-level transport references.

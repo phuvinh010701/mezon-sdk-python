@@ -39,7 +39,7 @@ class ButtonBuilder:
         component_id: str,
         label: str,
         style: ButtonMessageStyle,
-        url: str = None,
+        url: str | None = None,
         disabled: bool = False,
     ) -> "ButtonBuilder":
         """
