@@ -22,10 +22,17 @@ import google.protobuf.message
 from google.protobuf import json_format
 from pydantic import BaseModel
 
+from mezon.exceptions import (
+    ServerError,
+    SocketNotConnectedError,
+    UnexpectedResponseError,
+)
 from mezon.managers.event import EventManager
 from mezon.models import convert_envelope_to_pydantic
+from mezon.protobuf.api import api_pb2
 from mezon.protobuf.rtapi import realtime_pb2
 from mezon.protobuf.utils import parse_protobuf
+from mezon.utils.helper import generate_snowflake_id
 from mezon.utils.logger import get_logger
 
 from ..models import (
@@ -54,10 +61,32 @@ PREFIX_RAW = 0xFF
 RAW_HEADER_LENGTH = 7
 CODE_FIN = 0xFF
 
+# Raw API responses carry the cid in 16 bits, so a larger cid can never be matched.
+MAX_CID = 0xFFFF
+
 API_NAME_INDEX = {
+    "GetNotificationClan": 9,
+    "GetNotificationChannel": 13,
+    "GetListEmojisByUserId": 16,
+    "GetListStickersByUserId": 25,
+    "ListChannelByUserId": 32,
     "UpdateChannelMessage": 181,
     "DeleteChannelMessage": 182,
+    "GetNotificationCategory": 204,
 }
+
+
+def _to_dict(message: google.protobuf.message.Message) -> dict[str, Any]:
+    """
+    Convert a protobuf message to a dict with the original field names.
+
+    Args:
+        message: The protobuf message
+
+    Returns:
+        The message fields; 64-bit integers are strings
+    """
+    return json_format.MessageToDict(message, preserving_proto_field_name=True)
 
 
 class Socket:
@@ -99,6 +128,7 @@ class Socket:
         self._raw_streams: dict[int, list[bytes]] = {}
         self._raw_stream_started_at: dict[int, float] = {}
         self._event_tasks: set[asyncio.Task] = set()
+        self._joined_channels: dict[int, dict[str, Any]] = {}
 
         self.adapter = adapter or WebSocketAdapterPb()
 
@@ -117,14 +147,34 @@ class Socket:
 
     def generate_cid(self) -> int:
         """
-        Generate a unique command ID for RPC calls.
+        Generate a command ID for RPC calls.
+
+        IDs cycle through 1..65535, skipping those still awaiting a response.
 
         Returns:
             Command ID as integer
+
+        Raises:
+            RuntimeError: If every command ID is awaiting a response
         """
-        cid = self.next_cid
-        self.next_cid += 1
-        return cid
+        for _ in range(MAX_CID):
+            cid = self.next_cid
+            self.next_cid = 1 if cid >= MAX_CID else cid + 1
+            if cid not in self.cids:
+                return cid
+        raise RuntimeError(f"Too many requests in flight ({MAX_CID})")
+
+    def update_endpoint(self, ws_url: str, use_ssl: bool) -> None:
+        """
+        Set the endpoint used by the next connection.
+
+        Args:
+            ws_url: WebSocket host/path returned by authenticate
+            use_ssl: Whether to use SSL (wss://)
+        """
+        self.ws_url = ws_url
+        self.use_ssl = use_ssl
+        self.websocket_scheme = "wss" if use_ssl else "ws"
 
     def is_open(self) -> bool:
         """
@@ -159,6 +209,7 @@ class Socket:
             except TimeoutError:
                 logger.warning("Timed out waiting for background tasks to cancel")
 
+        self._fail_pending_requests()
         self._heartbeat_task = None
         self._listen_task = None
 
@@ -216,48 +267,76 @@ class Socket:
         try:
             async for message in self.adapter._socket:
                 if isinstance(message, bytes):
-                    api_response = self._parse_api_response(message)
-                    if api_response is not None:
-                        executor = self.cids.get(api_response["cid"])
-                        if executor:
-                            if api_response["code"] != 0:
-                                executor.reject(api_response)
-                            else:
-                                executor.resolve(api_response)
-                        else:
-                            logger.debug(
-                                f"No executor found for api response cid: {api_response['cid']}"
-                            )
-                        continue
-
-                    envelope = parse_protobuf(message)
-                    if envelope.cid:
-                        executor = self.cids.get(envelope.cid)
-                        if executor:
-                            if envelope.HasField("error"):
-                                executor.reject(envelope.error)
-                            else:
-                                executor.resolve(envelope)
-                        else:
-                            logger.debug(f"No executor found for cid: {envelope.cid}")
-                    else:
-                        if self.event_manager:
-                            task = asyncio.create_task(
-                                self._emit_event_from_envelope(envelope)
-                            )
-                            self._event_tasks.add(task)
-                            task.add_done_callback(self._event_tasks.discard)
-        except Exception as e:
+                    try:
+                        self._handle_message(message)
+                    except google.protobuf.message.DecodeError as e:
+                        logger.warning(f"Skipping undecodable socket message: {e}")
+        except Exception as e:  # noqa: BLE001 - any failure ends the connection
             logger.warning(f"WebSocket connection lost: {e}")
         finally:
+            self._fail_pending_requests()
             if self.ondisconnect and not self._intentional_close:
                 try:
                     if asyncio.iscoroutinefunction(self.ondisconnect):
                         asyncio.create_task(self.ondisconnect(None))
                     else:
                         asyncio.create_task(asyncio.to_thread(self.ondisconnect, None))
-                except Exception as callback_error:
-                    logger.error(f"Error in disconnect callback: {callback_error}")
+                except Exception:
+                    logger.exception("Error in disconnect callback")
+
+    def _handle_message(self, message: bytes) -> None:
+        """
+        Route one incoming binary message to its waiting request or to the events.
+
+        Args:
+            message: Raw binary message received from the server
+        """
+        if message[:1] == bytes([PREFIX_RAW]):
+            api_response = self._parse_api_response(message)
+            if api_response is None:
+                return
+            executor = self.cids.get(api_response["cid"])
+            if not executor:
+                logger.debug(
+                    f"No executor found for api response cid: {api_response['cid']}"
+                )
+            elif api_response["code"] != 0:
+                executor.reject(
+                    ServerError(
+                        api_response["code"],
+                        api_response["body"].decode("utf-8", errors="replace"),
+                    )
+                )
+            else:
+                executor.resolve(api_response)
+            return
+
+        envelope = parse_protobuf(message)
+        if envelope.cid:
+            executor = self.cids.get(envelope.cid)
+            if not executor:
+                logger.debug(f"No executor found for cid: {envelope.cid}")
+            elif envelope.HasField("error"):
+                executor.reject(
+                    ServerError(envelope.error.code, envelope.error.message)
+                )
+            else:
+                executor.resolve(envelope)
+        elif self.event_manager:
+            task = asyncio.create_task(self._emit_event_from_envelope(envelope))
+            self._event_tasks.add(task)
+            task.add_done_callback(self._event_tasks.discard)
+
+    def _fail_pending_requests(self) -> None:
+        """Fail every request still waiting for a response from a lost connection."""
+        for executor in list(self.cids.values()):
+            executor.reject(
+                SocketNotConnectedError(
+                    "Socket disconnected before receiving a response."
+                )
+            )
+        self._raw_streams.clear()
+        self._raw_stream_started_at.clear()
 
     def _parse_api_response(self, message: bytes) -> dict[str, Any] | None:
         """Parse raw chunked API responses returned for api_request_event."""
@@ -319,7 +398,7 @@ class Socket:
         if self._listen_task is None or self._listen_task.done():
             self._listen_task = asyncio.create_task(self._listen())
 
-    def _cleanup_cid(self, cid: str, executor: PromiseExecutor) -> None:
+    def _cleanup_cid(self, cid: int, executor: PromiseExecutor) -> None:
         """
         Cleanup executor and remove from tracking dict.
 
@@ -329,6 +408,8 @@ class Socket:
         """
         if cid in self.cids:
             del self.cids[cid]
+        self._raw_streams.pop(cid, None)
+        self._raw_stream_started_at.pop(cid, None)
         executor.cancel()
 
     async def _ping_pong(self) -> None:
@@ -348,7 +429,7 @@ class Socket:
                 envelope.ping.CopyFrom(realtime_pb2.Ping())
                 await self._send_with_cid(envelope, self._heartbeat_timeout_ms)
 
-            except Exception:
+            except Exception:  # noqa: BLE001 - any failure means a dead connection
                 if self.adapter.is_open():
                     logger.error("Server unreachable from heartbeat")
 
@@ -360,17 +441,15 @@ class Socket:
                                 asyncio.create_task(
                                     asyncio.to_thread(self.onheartbeattimeout)
                                 )
-                        except Exception as callback_error:
-                            logger.error(
-                                f"Error in heartbeat timeout callback: {callback_error}"
-                            )
+                        except Exception:
+                            logger.exception("Error in heartbeat timeout callback")
                     logger.info("Closing socket due to heartbeat timeout")
                     await self.adapter.close()
 
                 return
 
     async def _send_with_cid(
-        self, message: realtime_pb2.Envelope, timeout_ms: int = None
+        self, message: realtime_pb2.Envelope, timeout_ms: int | None = None
     ) -> realtime_pb2.Envelope | dict[str, Any] | None:
         """
         Send message with command ID and wait for response.
@@ -381,13 +460,18 @@ class Socket:
             timeout_ms: Timeout in milliseconds (defaults to self.send_timeout_ms)
 
         Returns:
-            Response from server (or None on timeout)
+            Response from server
 
         Raises:
-            Exception: If server returns error or socket is not connected
+            TimeoutError: If the server does not respond in time
+            SocketNotConnectedError: If the socket is not connected, or the
+                connection is lost while waiting
+            ServerError: If the server returns an error
         """
         if not self.adapter.is_open():
-            raise Exception("Socket connection has not been established yet.")
+            raise SocketNotConnectedError(
+                "Socket connection has not been established yet."
+            )
 
         loop = asyncio.get_event_loop()
         cid = self.generate_cid()
@@ -403,7 +487,9 @@ class Socket:
             logger.warning(
                 f"Timeout waiting for response with cid: {cid} (waited {timeout_ms}ms)"
             )
-            self._cleanup_cid(cid, executor)
+            executor.reject(
+                TimeoutError(f"Request with cid {cid} timed out after {timeout_ms}ms")
+            )
 
         executor.set_timeout(timeout_ms / 1000, on_timeout)
 
@@ -412,10 +498,6 @@ class Socket:
             result = await executor.future
 
             return result
-
-        except asyncio.CancelledError:
-            logger.error(f"Request with cid {cid} was cancelled due to timeout")
-            raise TimeoutError(f"Request with cid {cid} timed out after {timeout_ms}ms")
 
         except Exception as e:
             logger.error(f"Error with message cid {cid}: {e}")
@@ -490,7 +572,9 @@ class Socket:
             return response["body"]
 
         logger.debug(f"API response: {response}")
-        raise Exception(f"Server did not return an {api_name} API response.")
+        raise UnexpectedResponseError(
+            f"Server did not return an {api_name} API response."
+        )
 
     def _handle_response(
         self,
@@ -522,7 +606,7 @@ class Socket:
             return model_class.model_validate(payload_dict)
 
         logger.debug(f"Response: {response}")
-        raise Exception(error_message)
+        raise UnexpectedResponseError(error_message)
 
     async def join_clan_chat(self, clan_id: int) -> realtime_pb2.ClanJoin:
         """
@@ -568,7 +652,32 @@ class Socket:
         envelope.channel_join.CopyFrom(channel_join)
 
         await self._send_with_cid(envelope)
+        self._joined_channels[channel_id] = {
+            "clan_id": clan_id,
+            "channel_id": channel_id,
+            "channel_type": channel_type,
+            "is_public": is_public,
+        }
         return channel_join
+
+    async def rejoin_channels(self) -> None:
+        """
+        Join again every channel joined on a previous connection.
+
+        The server forgets channel joins when the connection drops. A channel the
+        server refuses is logged and forgotten; a lost connection is raised.
+        """
+
+        async def rejoin(channel: dict[str, Any]) -> None:
+            try:
+                await self.join_chat(**channel)
+            except ServerError as e:
+                logger.warning(f"Could not rejoin channel {channel['channel_id']}: {e}")
+                self._joined_channels.pop(channel["channel_id"], None)
+
+        async with asyncio.TaskGroup() as tg:
+            for channel in list(self._joined_channels.values()):
+                tg.create_task(rejoin(channel))
 
     async def write_chat_message(
         self,
@@ -779,6 +888,11 @@ class Socket:
         topic_id: int | None = None,
         message_id: int | None = None,
     ) -> ChannelMessageAck:
+        # The server stores the id it is given; without one the message gets id 0 and
+        # can never be edited or deleted.
+        if not message_id:
+            message_id = generate_snowflake_id()
+
         ephemeral_message_send = EphemeralMessageBuilder.build(
             receiver_ids=receiver_ids,
             clan_id=clan_id,
@@ -800,12 +914,15 @@ class Socket:
         response = await self._send_envelope_with_field(
             "ephemeral_message_send", ephemeral_message_send
         )
-        return self._handle_response(
+        ack = self._handle_response(
             response,
             "channel_message",
             ChannelMessageAck,
             "Server did not return an ephemeral_message_send acknowledgement.",
         )
+        if not ack.message_id:
+            ack.message_id = message_id
+        return ack
 
     async def leave_chat(
         self,
@@ -831,6 +948,7 @@ class Socket:
             is_public=is_public,
         )
         envelope.channel_leave.CopyFrom(channel_leave)
+        self._joined_channels.pop(channel_id, None)
         await self._send_with_cid(envelope)
 
     async def remove_chat_message(
@@ -1118,7 +1236,32 @@ class Socket:
             return json_format.MessageToDict(response.check_name_existed_event)
         return None
 
-    async def list_clan_emoji_by_clan_id(self, clan_id: str) -> dict[str, Any]:
+    async def _query(
+        self,
+        api_name: str,
+        response_class: type[google.protobuf.message.Message],
+        request: google.protobuf.message.Message | None = None,
+    ) -> Any:
+        """
+        Call an API over the socket and decode its response.
+
+        Args:
+            api_name: Name of the API, a key of ``API_NAME_INDEX``
+            response_class: Protobuf class of the response
+            request: Protobuf request, None for an empty request
+
+        Returns:
+            The decoded protobuf response
+
+        Raises:
+            ServerError: If the server refuses the request
+        """
+        body = request.SerializeToString() if request else b""
+        response = response_class()
+        response.ParseFromString(await self._send_api_request(api_name, body))
+        return response
+
+    async def list_clan_emoji_by_clan_id(self, clan_id: int) -> dict[str, Any]:
         """
         List all emojis for a specific clan.
 
@@ -1126,20 +1269,34 @@ class Socket:
             clan_id: The clan ID
 
         Returns:
-            Dict with emoji list from EmojiListedEvent
+            Dict with an ``emoji_list`` key; 64-bit IDs are strings
+
+        Raises:
+            ServerError: If the server refuses the request, as it may for bots
         """
-        # TODO: Implement this method
-        return None
+        response = await self._query(
+            "GetListEmojisByUserId", api_pb2.EmojiListedResponse
+        )
+        return {
+            "emoji_list": [
+                _to_dict(emoji)
+                for emoji in response.emoji_list
+                if emoji.clan_id == int(clan_id)
+            ]
+        }
 
     async def list_channel_by_user_id(self) -> dict[str, Any]:
         """
         List all channels for the current user.
 
         Returns:
-            ChannelDescListEvent with channel list
+            Dict with a ``channeldesc`` key; 64-bit IDs are strings
+
+        Raises:
+            ServerError: If the server refuses the request, as it may for bots
         """
-        # TODO: Implement this method
-        return None
+        response = await self._query("ListChannelByUserId", api_pb2.ChannelDescList)
+        return {"channeldesc": [_to_dict(channel) for channel in response.channeldesc]}
 
     async def hashtag_dm_list(self, user_ids: list[str], limit: int) -> dict[str, Any]:
         """
@@ -1149,13 +1306,14 @@ class Socket:
             user_ids: List of user IDs
             limit: Maximum number of results
 
-        Returns:
-            HashtagDmListEvent with DM list
+        Raises:
+            NotImplementedError: Always, the server no longer has this query
         """
-        # TODO: Implement this method
-        return None
+        raise NotImplementedError(
+            "The server has no hashtag DM query, use list_channel_by_user_id()"
+        )
 
-    async def list_clan_stickers_by_clan_id(self, clan_id: str) -> dict[str, Any]:
+    async def list_clan_stickers_by_clan_id(self, clan_id: int) -> dict[str, Any]:
         """
         List all stickers for a specific clan.
 
@@ -1163,10 +1321,21 @@ class Socket:
             clan_id: The clan ID
 
         Returns:
-            StickerListedEvent with sticker list
+            Dict with a ``stickers`` key; 64-bit IDs are strings
+
+        Raises:
+            ServerError: If the server refuses the request, as it may for bots
         """
-        # TODO: Implement this method
-        return None
+        response = await self._query(
+            "GetListStickersByUserId", api_pb2.StickerListedResponse
+        )
+        return {
+            "stickers": [
+                _to_dict(sticker)
+                for sticker in response.stickers
+                if sticker.clan_id == int(clan_id)
+            ]
+        }
 
     async def get_notification_channel_setting(self, channel_id: int) -> dict[str, Any]:
         """
@@ -1176,10 +1345,18 @@ class Socket:
             channel_id: The channel ID
 
         Returns:
-            NotificationChannelSettingEvent with settings
+            Dict of the ``NotificationUserChannel`` fields; 64-bit IDs are strings
+
+        Raises:
+            ServerError: If the server refuses the request, as it may for bots
         """
-        # TODO: Implement this method
-        return None
+        return _to_dict(
+            await self._query(
+                "GetNotificationChannel",
+                api_pb2.NotificationUserChannel,
+                api_pb2.NotificationChannel(channel_id=channel_id),
+            )
+        )
 
     async def get_notification_category_setting(
         self, category_id: int
@@ -1191,10 +1368,18 @@ class Socket:
             category_id: The category ID
 
         Returns:
-            NotificationCategorySettingEvent with settings
+            Dict of the ``NotificationUserChannel`` fields; 64-bit IDs are strings
+
+        Raises:
+            ServerError: If the server refuses the request, as it may for bots
         """
-        # TODO: Implement this method
-        return None
+        return _to_dict(
+            await self._query(
+                "GetNotificationCategory",
+                api_pb2.NotificationUserChannel,
+                api_pb2.DefaultNotificationCategory(category_id=category_id),
+            )
+        )
 
     async def get_notification_clan_setting(self, clan_id: int) -> dict[str, Any]:
         """
@@ -1204,10 +1389,18 @@ class Socket:
             clan_id: The clan ID
 
         Returns:
-            NotificationClanSettingEvent with settings
+            Dict of the ``NotificationSetting`` fields; 64-bit IDs are strings
+
+        Raises:
+            ServerError: If the server refuses the request, as it may for bots
         """
-        # TODO: Implement this method
-        return None
+        return _to_dict(
+            await self._query(
+                "GetNotificationClan",
+                api_pb2.NotificationSetting,
+                api_pb2.NotificationClan(clan_id=clan_id),
+            )
+        )
 
     async def get_notification_react_message(self, channel_id: int) -> dict[str, Any]:
         """
@@ -1216,11 +1409,10 @@ class Socket:
         Args:
             channel_id: The channel ID
 
-        Returns:
-            NotifiReactMessageEvent with settings
+        Raises:
+            NotImplementedError: Always, the server does not expose this query
         """
-        # TODO: Implement this method
-        return None
+        raise NotImplementedError("The server does not expose this query")
 
     async def update_status(self, status: str | None = None) -> None:
         """
@@ -1228,6 +1420,16 @@ class Socket:
 
         Args:
             status: Optional status string. If None, user appears offline.
+
+        Raises:
+            SocketNotConnectedError: If the socket is not connected
         """
-        # TODO: Implement this method
-        return
+        if not self.adapter.is_open():
+            raise SocketNotConnectedError("Socket is not connected.")
+
+        envelope = realtime_pb2.Envelope()
+        envelope.status_update.SetInParent()
+        if status is not None:
+            envelope.status_update.status.value = status
+        # The server does not acknowledge status updates.
+        await self.adapter.send(envelope)

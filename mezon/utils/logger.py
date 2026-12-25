@@ -16,6 +16,7 @@ limitations under the License.
 
 import logging
 import sys
+from typing import ClassVar
 
 
 class ColoredFormatter(logging.Formatter):
@@ -25,7 +26,7 @@ class ColoredFormatter(logging.Formatter):
     Colors are applied to log levels for better visibility in the terminal.
     """
 
-    COLORS = {
+    COLORS: ClassVar[dict[str, str]] = {
         "DEBUG": "\033[36m",  # Cyan
         "INFO": "\033[32m",  # Green
         "WARNING": "\033[33m",  # Yellow
@@ -64,7 +65,7 @@ class ColoredFormatter(logging.Formatter):
 
                 kernel32 = ctypes.windll.kernel32
                 kernel32.SetConsoleMode(kernel32.GetStdHandle(-11), 7)
-        except Exception:
+        except Exception:  # noqa: BLE001, S110 - colors are cosmetic
             pass
 
         return True

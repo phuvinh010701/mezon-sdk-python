@@ -18,6 +18,8 @@ import asyncio
 import inspect
 import json
 import logging
+import random
+import time
 from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import urlencode
@@ -77,10 +79,22 @@ DEFAULT_API_KEY = ""
 DEFAULT_SSL = True
 DEFAULT_TIMEOUT_MS = 7000
 DEFAULT_EXPIRED_TIMESPAN_MS = 5 * 60 * 1000
+SESSION_RENEW_BUFFER_S = 30
 DEFAULT_SEND_BULK_INTERVAL = 1000
 DEFAULT_MESSAGE_PER_TIME = 5
 DEFAULT_MMN_API = "https://dong.mezon.ai/mmn-api/"
 DEFAULT_ZK_API = "https://dong.mezon.ai/zk-api/"
+
+RECONNECT_INITIAL_DELAY_S = 5
+RECONNECT_MAX_DELAY_S = 60
+# A connection that lasted at least this long is considered healthy.
+STABLE_CONNECTION_S = 10
+
+AGENT_SSE_CONNECT_TIMEOUT_S = 10
+AGENT_SSE_IDLE_TIMEOUT_S = 90
+AGENT_SSE_RECONNECT_DELAY_S = 3
+AGENT_SSE_MAX_RECONNECT_DELAY_S = 30
+AGENT_SSE_READ_BUFFER_BYTES = 1024 * 1024
 
 logger = get_logger(__name__)
 
@@ -173,6 +187,15 @@ class MezonClient:
         self._enable_auto_reconnect = False
         self._is_hard_disconnect = False
         self._reconnect_task: asyncio.Task | None = None
+        self._callback_tasks: set[asyncio.Task] = set()
+        self._renew_lock = asyncio.Lock()
+        self._connected_at = 0.0
+        self._unstable_delay: float = RECONNECT_INITIAL_DELAY_S
+        self.mmn_client: MmnClient | None = None
+        self.zk_client: ZkClient | None = None
+        self.ephemeral_key_pair: EphemeralKeyPair | None = None
+        self.address: str | None = None
+        self.zk_proof: ZkProof | None = None
         self._clan_descs_by_id: dict[int, Any] = {}
 
         logger.info(f"MezonClient initialized for client_id: {client_id}")
@@ -225,6 +248,25 @@ class MezonClient:
             await temp_api_client.close()
         return Session(session)
 
+    async def _get_valid_token(self) -> str:
+        """
+        Get the session token, authenticating again if it is about to expire.
+
+        The socket stays connected: only HTTP requests carry the token.
+
+        Returns:
+            A token that is valid for at least a few seconds
+        """
+        manager = self.session_manager
+        if manager.get_session().is_expired(int(time.time()) + SESSION_RENEW_BUFFER_S):
+            async with self._renew_lock:
+                deadline = int(time.time()) + SESSION_RENEW_BUFFER_S
+                # Another request may have renewed it while this one waited.
+                if manager.get_session().is_expired(deadline):
+                    logger.info("Session token expired, authenticating again")
+                    manager.session = await self.get_session()
+        return manager.get_session().token
+
     async def initialize_managers(self, sock_session: Session) -> None:
         """
         Initialize or reinitialize managers for the client.
@@ -265,25 +307,33 @@ class MezonClient:
                 message_db=self.message_db,
             )
         else:
-            self.socket_manager.api_client = self.api_client
+            self.socket_manager.update_endpoint(
+                ws_url, ws_url_components["use_ssl"], self.api_client
+            )
 
         self.session_manager = SessionManager(
             api_client=self.api_client, session=sock_session
         )
-        self.channel_manager = ChannelManager(
-            api_client=self.api_client,
-            socket_manager=self.socket_manager,
-            session_manager=self.session_manager,
-        )
+        self.api_client.token_provider = self._get_valid_token
+        if not hasattr(self, "channel_manager"):
+            self.channel_manager = ChannelManager(
+                api_client=self.api_client,
+                socket_manager=self.socket_manager,
+                session_manager=self.session_manager,
+            )
+        else:
+            # Cached users hold this object, so it must follow the new session.
+            self.channel_manager.api_client = self.api_client
+            self.channel_manager.session_manager = self.session_manager
 
-        if self.mmn_api_url:
+        if self.mmn_api_url and not self.mmn_client:
             self.mmn_client = MmnClient(
                 MmnClientConfig(
                     base_url=self.mmn_api_url,
                     timeout=self.timeout_ms,
                 )
             )
-        if self.zk_api_url:
+        if self.zk_api_url and not self.zk_client:
             self.zk_client = ZkClient(
                 ZkClientConfig(
                     endpoint=self.zk_api_url,
@@ -356,56 +406,97 @@ class MezonClient:
         await self.event_manager.emit(routed_event, event_model)
 
     async def _run_agent_sse(self, path: str) -> None:
+        """
+        Keep the AI agent SSE stream open, reconnecting with backoff until cancelled.
+
+        Args:
+            path: SSE endpoint path relative to ``agent_event_url``
+        """
         url = self._build_agent_sse_url(path)
-        headers = {"Accept": "text/event-stream"}
+        # A stream has no total duration; it is dead once nothing arrives for a while.
+        timeout = aiohttp.ClientTimeout(
+            total=None,
+            connect=AGENT_SSE_CONNECT_TIMEOUT_S,
+            sock_read=AGENT_SSE_IDLE_TIMEOUT_S,
+        )
+        delay = AGENT_SSE_RECONNECT_DELAY_S
 
-        async with aiohttp.ClientSession(
-            timeout=self.api_client.client_timeout
-        ) as session:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             self._agent_sse_session = session
-            async with session.get(url, headers=headers) as response:
-                response.raise_for_status()
-                self._agent_sse_response = response
-                await self.event_manager.emit(SSEEvents.OPEN, {"url": url})
+            while True:
+                opened_at: float | None = None
+                try:
+                    async with session.get(
+                        url,
+                        headers={"Accept": "text/event-stream"},
+                        read_bufsize=AGENT_SSE_READ_BUFFER_BYTES,
+                    ) as response:
+                        response.raise_for_status()
+                        self._agent_sse_response = response
+                        opened_at = time.monotonic()
+                        await self.event_manager.emit(SSEEvents.OPEN, {"url": url})
+                        await self._read_agent_sse(response)
+                    reason = "stream ended"
+                except aiohttp.ClientResponseError as err:
+                    # str(err) contains the URL, which carries the API key.
+                    reason = f"HTTP {err.status}"
+                except (aiohttp.ClientError, TimeoutError, OSError, ValueError) as err:
+                    reason = type(err).__name__
 
-                event_type: str | None = None
-                data_lines: list[str] = []
-                message_id: str | None = None
+                if (
+                    opened_at is not None
+                    and time.monotonic() - opened_at >= STABLE_CONNECTION_S
+                ):
+                    delay = AGENT_SSE_RECONNECT_DELAY_S
+                logger.warning(
+                    "AI agent SSE disconnected (%s), reconnecting in %ss", reason, delay
+                )
+                await self.event_manager.emit(
+                    SSEEvents.RECONNECTING, {"reason": reason, "delay": delay}
+                )
+                await asyncio.sleep(delay + random.uniform(0, 1))
+                delay = min(delay * 2, AGENT_SSE_MAX_RECONNECT_DELAY_S)
 
-                async for raw_line in response.content:
-                    line = raw_line.decode("utf-8").strip()
+    async def _read_agent_sse(self, response: aiohttp.ClientResponse) -> None:
+        """
+        Parse an SSE response and emit its events until the stream ends.
 
-                    if not line:
-                        if data_lines:
-                            await self._emit_ai_agent_event(
-                                SSEMessage(
-                                    id=message_id,
-                                    event=event_type,
-                                    data="\n".join(data_lines),
-                                    timestamp=int(
-                                        asyncio.get_running_loop().time() * 1000
-                                    ),
-                                )
-                            )
-                        event_type = None
-                        data_lines = []
-                        message_id = None
-                        continue
+        Args:
+            response: The open SSE response
+        """
+        event_type: str | None = None
+        data_lines: list[str] = []
+        message_id: str | None = None
 
-                    if line.startswith(":"):
-                        continue
-                    if line.startswith("event:"):
-                        event_type = line[6:].strip()
-                        continue
-                    if line.startswith("id:"):
-                        message_id = line[3:].strip()
-                        continue
-                    if line.startswith("data:"):
-                        data_lines.append(line[5:].lstrip())
+        async for raw_line in response.content:
+            line = raw_line.decode("utf-8", errors="replace").strip()
+
+            if not line:
+                if data_lines:
+                    message = SSEMessage(
+                        id=message_id,
+                        event=event_type,
+                        data="\n".join(data_lines),
+                        timestamp=int(asyncio.get_running_loop().time() * 1000),
+                    )
+                    try:
+                        await self._emit_ai_agent_event(message)
+                    except ValueError as err:
+                        logger.warning("Skipping invalid AI agent event: %s", err)
+                event_type = None
+                data_lines = []
+                message_id = None
+            elif line.startswith("event:"):
+                event_type = line[6:].strip()
+            elif line.startswith("id:"):
+                message_id = line[3:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].lstrip())
 
     async def connect_ai_agent_sse(self, path: str = "api/sse/metadata") -> None:
         if self._agent_sse_task and not self._agent_sse_task.done():
             return
+        self._build_agent_sse_url(path)  # Raises here if not configured
         self._agent_sse_task = asyncio.create_task(self._run_agent_sse(path))
 
     async def disconnect_ai_agent_sse(self) -> None:
@@ -436,17 +527,35 @@ class MezonClient:
         """
         session = await self.get_session()
         await self.initialize_managers(session)
+        self._ensure_socket_open()
 
+        self._connected_at = time.monotonic()
+        self._enable_auto_reconnect = enable_auto_reconnect
+        self._is_hard_disconnect = False
+        self._reconnect_task = None
+
+        # Before the token setup below, which may take seconds: a connection lost
+        # meanwhile must be recovered too.
+        if enable_auto_reconnect:
+            self._setup_reconnect_handlers()
+
+        try:
+            await self._prepare_token_transfer()
+        except Exception as err:  # noqa: BLE001 - optional, must not fail login
+            logger.warning(
+                f"Token transfers are not ready, send_token() will retry: {err!r}"
+            )
+
+    async def _prepare_token_transfer(self) -> None:
+        """
+        Create the key pair, address and ZK proof that ``send_token`` needs.
+
+        Raises:
+            ValueError: If the MMN or ZK client is not initialized.
+        """
         self.ephemeral_key_pair = self.get_ephemeral_key_pair()
         self.address = self.get_address_from_user_id(self.client_id)
         self.zk_proof = await self.get_zk_proof()
-
-        self._enable_auto_reconnect = enable_auto_reconnect
-        self._is_hard_disconnect = False
-        self._reconnect_task: asyncio.Task | None = None
-
-        if enable_auto_reconnect:
-            self._setup_reconnect_handlers()
 
     def get_ephemeral_key_pair(self) -> EphemeralKeyPair:
         """
@@ -537,6 +646,8 @@ class MezonClient:
         """
         if not self.mmn_client:
             raise ValueError("MMN client not initialized")
+        if not self.zk_proof:
+            await self._prepare_token_transfer()
 
         sender_id = self.client_id
         receiver_id = token_event.receiver_id
@@ -562,7 +673,13 @@ class MezonClient:
             zk_pub=self.zk_proof.public_input,
         )
 
-        logger.debug(f"Sending transaction: {tx_request}")
+        # The request holds the private key, so it must never be logged whole.
+        logger.debug(
+            "Sending transaction: %s -> %s, nonce %s",
+            sender_id,
+            receiver_id,
+            tx_request.nonce,
+        )
 
         return await self.mmn_client.send_transaction(tx_request)
 
@@ -804,7 +921,7 @@ class MezonClient:
 
         return await self.api_client.list_quick_menu_access(
             bearer_token=session.token,
-            bot_id=bot_id,
+            bot_id=bot_id if bot_id is not None else self.client_id,
             channel_id=channel_id,
             menu_type=menu_type,
         )
@@ -820,7 +937,7 @@ class MezonClient:
 
         try:
             await self.message_db.save_message(message_raw.to_db_dict())
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001 - the cache is best effort
             logger.warning(f"Failed to save message {message_raw.id}: {err}")
 
         if message_raw.clan_id and message_raw.clan_id != "0":
@@ -828,12 +945,12 @@ class MezonClient:
             if clan:
                 try:
                     await clan.load_channels()
-                except Exception as err:
+                except Exception as err:  # noqa: BLE001 - the cache is best effort
                     logger.warning(f"Failed to load channels: {err}")
 
         try:
             channel = await self.channels.fetch(message_raw.channel_id)
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001 - the cache is best effort
             logger.warning(f"Fetch channel {message_raw.channel_id} failed: {err}")
             channel = None
 
@@ -1358,10 +1475,6 @@ class MezonClient:
         """
         Register a user-defined handler for notification events.
 
-        Default internal behavior (e.g. auto-handling certain notification
-        codes like friend requests) is always active via an auto-bound handler.
-        This method only wires an additional user callback.
-
         Args:
             handler (Callable): Callback to invoke when a notification is received.
         """
@@ -1435,8 +1548,8 @@ class MezonClient:
         return user
 
     async def close_socket(self) -> None:
+        """Close the socket. Event handlers stay registered for a later login."""
         await self.socket_manager.get_socket().close()
-        self.event_manager = EventManager()
 
     def _setup_reconnect_handlers(self) -> None:
         """Setup event handlers for automatic reconnection."""
@@ -1445,79 +1558,107 @@ class MezonClient:
         original_ondisconnect = socket.ondisconnect
         original_onerror = socket.onerror
 
-        async def handle_disconnect(event):
+        async def handle_disconnect(event: Any) -> None:
             logger.warning(f"Socket disconnected: {event}")
-            if original_ondisconnect:
-                if asyncio.iscoroutinefunction(original_ondisconnect):
-                    asyncio.create_task(original_ondisconnect(event))
-                else:
-                    asyncio.create_task(asyncio.to_thread(original_ondisconnect, event))
+            self._call_socket_callback(original_ondisconnect, event)
+            await self._reconnect()
 
-            if not self._is_hard_disconnect and self._enable_auto_reconnect:
-                self._reconnect_task = asyncio.current_task()
-                try:
-                    await self._retry_connection()
-                except (asyncio.CancelledError, Exception):
-                    pass
-                finally:
-                    self._reconnect_task = None
-
-        async def handle_error(event):
+        async def handle_error(event: Any) -> None:
             logger.error(f"Socket error: {event}")
-            if original_onerror:
-                if asyncio.iscoroutinefunction(original_onerror):
-                    asyncio.create_task(original_onerror(event))
-                else:
-                    asyncio.create_task(asyncio.to_thread(original_onerror, event))
-
-            if not self._is_hard_disconnect and self._enable_auto_reconnect:
-                self._reconnect_task = asyncio.current_task()
-                try:
-                    await self._retry_connection()
-                except (asyncio.CancelledError, Exception):
-                    pass
-                finally:
-                    self._reconnect_task = None
+            self._call_socket_callback(original_onerror, event)
+            await self._reconnect()
 
         socket.ondisconnect = handle_disconnect
         socket.onerror = handle_error
 
-    async def _retry_connection(
-        self,
-        max_retries: int = 10,
-        initial_delay: int = 5,
-        max_delay: int = 60,
-    ) -> None:
+    def _call_socket_callback(self, callback: EventHandler | None, event: Any) -> None:
         """
-        Retry connection with exponential backoff.
+        Run a socket callback in the background.
 
         Args:
-            max_retries (int): Maximum number of retry attempts.
-            initial_delay (int): Initial delay in seconds between retries.
-            max_delay (int): Maximum delay in seconds between retries.
+            callback: Sync or async callback, if any
+            event: The value to pass to the callback
+        """
+        if not callback:
+            return
+        if inspect.iscoroutinefunction(callback):
+            task = asyncio.create_task(callback(event))
+        else:
+            task = asyncio.create_task(asyncio.to_thread(callback, event))
+        self._callback_tasks.add(task)
+        task.add_done_callback(self._callback_tasks.discard)
+
+    async def _reconnect(self) -> None:
+        """Reconnect after a lost connection, unless a reconnection is already running."""
+        if self._is_hard_disconnect or not self._enable_auto_reconnect:
+            return
+        if self._reconnect_task and not self._reconnect_task.done():
+            return
+
+        self._reconnect_task = asyncio.current_task()
+        try:
+            # A server that accepts the connection and then drops it right away would
+            # otherwise make the client re-authenticate in a tight loop.
+            if time.monotonic() - self._connected_at < STABLE_CONNECTION_S:
+                await asyncio.sleep(self._unstable_delay)
+                self._unstable_delay = min(
+                    self._unstable_delay * 2, RECONNECT_MAX_DELAY_S
+                )
+            else:
+                self._unstable_delay = RECONNECT_INITIAL_DELAY_S
+            await self._retry_connection()
+        finally:
+            self._reconnect_task = None
+
+    async def _retry_connection(
+        self,
+        max_retries: int | None = None,
+        initial_delay: float = RECONNECT_INITIAL_DELAY_S,
+        max_delay: float = RECONNECT_MAX_DELAY_S,
+    ) -> None:
+        """
+        Retry connection with exponential backoff and jitter.
+
+        Args:
+            max_retries (int | None): Maximum number of attempts, None for no limit.
+            initial_delay (float): Initial delay in seconds between retries.
+            max_delay (float): Maximum delay in seconds between retries.
         """
         delay = initial_delay
+        attempt = 0
 
-        for attempt in range(1, max_retries + 1):
+        while max_retries is None or attempt < max_retries:
             if self._is_hard_disconnect:
                 return
+            attempt += 1
             try:
-                logger.info(f"Reconnecting (attempt {attempt}/{max_retries})...")
+                logger.info(f"Reconnecting (attempt {attempt})...")
                 session = await self.get_session()
                 await self.initialize_managers(session)
+                self._ensure_socket_open()
+                self._connected_at = time.monotonic()
                 logger.info("Reconnected successfully!")
                 return
-            except asyncio.CancelledError:
-                raise
-            except Exception as err:
+            except Exception as err:  # noqa: BLE001 - every failure is retried
                 if self._is_hard_disconnect:
                     return
-                logger.warning(f"Reconnect attempt {attempt} failed: {err}")
-                if attempt < max_retries:
-                    await asyncio.sleep(delay)
+                logger.warning(f"Reconnect attempt {attempt} failed: {err!r}")
+                if max_retries is None or attempt < max_retries:
+                    await asyncio.sleep(delay * random.uniform(0.5, 1))
                     delay = min(delay * 2, max_delay)
 
         logger.error(f"Reconnection failed after {max_retries} attempts")
+
+    def _ensure_socket_open(self) -> None:
+        """
+        Check that the socket did not drop while the managers were initializing.
+
+        Raises:
+            ConnectionError: If the socket is closed
+        """
+        socket_manager = getattr(self, "socket_manager", None)
+        if socket_manager and not socket_manager.get_socket().is_open():
+            raise ConnectionError("Socket closed during initialization")
 
     async def disconnect(self) -> None:
         """
@@ -1529,10 +1670,7 @@ class MezonClient:
 
         if self._reconnect_task and not self._reconnect_task.done():
             self._reconnect_task.cancel()
-            try:
-                await self._reconnect_task
-            except (asyncio.CancelledError, RuntimeError, Exception):
-                pass
+            await asyncio.wait([self._reconnect_task])
 
         await self.disconnect_ai_agent_sse()
         await self.close_socket()

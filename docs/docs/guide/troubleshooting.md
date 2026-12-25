@@ -58,7 +58,7 @@ await channel.send_ephemeral(
 
 ## Token sending fails
 
-`send_token(...)` depends on MMN and ZK clients initialized during `login()`.
+`send_token(...)` depends on MMN and ZK clients initialized during `login()`. If the ZK service is unavailable at that point, `login()` still succeeds with a warning and `send_token(...)` requests the proof again.
 
 Make sure:
 
@@ -75,6 +75,16 @@ If you hit local DB issues:
 - ensure the process can write to the cache directory
 - avoid deleting the DB while the bot is running
 - prefer one runtime owner per local cache path if you suspect file locking issues
+
+## Handling request errors
+
+Requests sent over the socket raise these exceptions, all available from `mezon`:
+
+- `ServerError`: the server refused the request; see `code` and `message`
+- `SocketNotConnectedError`: the socket is not connected, or was lost before the response (also a `ConnectionError`)
+- `UnexpectedResponseError`: the response was not the expected one
+
+A request without a response in time raises `TimeoutError`.
 
 ## Reconnect-related confusion
 

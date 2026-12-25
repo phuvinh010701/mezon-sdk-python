@@ -90,6 +90,19 @@ class Clan:
         """String representation of the clan."""
         return f"<Clan id={self.id} name={self.name}>"
 
+    def refresh_session(self, api_client: MezonApi, session_token: str) -> None:
+        """
+        Use a new session, keeping the objects that already reference this clan valid.
+
+        Args:
+            api_client: API client of the new session
+            session_token: Token of the new session
+        """
+        self.api_client = api_client
+        self.session_token = session_token
+        # Channels may have changed while disconnected.
+        self._channels_loaded = False
+
     async def load_channels(self) -> None:
         if self._channels_loaded:
             return
@@ -121,10 +134,10 @@ class Clan:
     async def list_channel_voice_users(
         self,
         channel_id: int = 0,
-        channel_type: int = None,
+        channel_type: int | None = None,
         limit: int = 500,
-        state: int = None,
-        cursor: str = None,
+        state: int | None = None,
+        cursor: str | None = None,
     ) -> ApiVoiceChannelUserList:
         if channel_type is None:
             channel_type = ChannelType.CHANNEL_TYPE_GMEET_VOICE
@@ -152,9 +165,9 @@ class Clan:
 
     async def list_roles(
         self,
-        limit: int = None,
-        state: int = None,
-        cursor: str = None,
+        limit: int | None = None,
+        state: int | None = None,
+        cursor: str | None = None,
     ) -> ApiRoleListEventResponse:
         return await self.api_client.list_roles(
             token=self.session_token,

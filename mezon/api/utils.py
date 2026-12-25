@@ -26,7 +26,7 @@ def build_headers(
     basic_auth: tuple[str | int, str] | None = None,
     accept_binary: bool = False,
     send_binary: bool = False,
-    additional_headers: dict[str, Any] = {},
+    additional_headers: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Build headers for API requests.
@@ -50,7 +50,7 @@ def build_headers(
         headers["Authorization"] = f"Bearer {bearer_token}"
     elif basic_auth:
         username, password = basic_auth
-        credentials = base64.b64encode(f"{username}:{password}".encode())
+        credentials = base64.b64encode(f"{username}:{password}".encode()).decode()
         headers["Authorization"] = f"Basic {credentials}"
     return headers
 
@@ -61,7 +61,7 @@ def build_url(
     port: str | int = "",
     path: str = "",
     params: str = "",
-    query: dict[str, Any] = {},
+    query: dict[str, Any] | None = None,
     fragment: str = "",
 ) -> str:
     """
@@ -80,7 +80,7 @@ def build_url(
         str: URL string
     """
     netloc = f"{host}:{port}" if port else f"{host}"
-    return urlunparse((scheme, netloc, path, params, urlencode(query), fragment))
+    return urlunparse((scheme, netloc, path, params, urlencode(query or {}), fragment))
 
 
 def build_body(body: BaseModel | dict[str, Any]) -> str:
@@ -98,7 +98,7 @@ def build_body(body: BaseModel | dict[str, Any]) -> str:
     elif isinstance(body, dict):
         return json.dumps(body)
     else:
-        raise ValueError(f"Invalid body type: {type(body)}")
+        raise TypeError(f"Invalid body type: {type(body)}")
 
 
 def parse_url_components(url: str, use_ssl: bool = False) -> dict[str, Any]:
@@ -210,7 +210,7 @@ async def parse_response(
     Returns:
         Any: Parsed response (dict from JSON or protobuf message)
     """
-    # TODO: some api that returns binary response doesn't have Content-Type header
+    # Some APIs that return a binary response send no Content-Type header
     content_type = resp.headers.get("Content-Type", "text/plain; charset=utf-8")
 
     if is_binary_response(content_type):

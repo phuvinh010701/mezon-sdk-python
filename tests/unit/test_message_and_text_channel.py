@@ -131,7 +131,7 @@ class TestMessageAndTextChannel:
 
     @pytest.mark.asyncio
     async def test_text_channel_message_fetcher_wraps_database_message(self):
-        channel, socket_manager = self.make_channel()
+        channel, _socket_manager = self.make_channel()
         message_raw = self.make_message_raw()
         channel.message_db.get_message_by_id = AsyncMock(return_value=message_raw)
 
