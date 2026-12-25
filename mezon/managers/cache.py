@@ -17,17 +17,9 @@ limitations under the License.
 import asyncio
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator
-from typing import (
-    Generic,
-    TypeVar,
-)
-
-K = TypeVar("K")
-V = TypeVar("V")
-T = TypeVar("T")
 
 
-class Collection(Generic[K, V]):
+class Collection[K, V]:
     """
     A collection data structure similar to JavaScript's Map with additional utility methods.
 
@@ -123,7 +115,7 @@ class Collection(Generic[K, V]):
                 result.set(key, value)
         return result
 
-    def map(self, fn: Callable[[V], T]) -> list[T]:
+    def map[T](self, fn: Callable[[V], T]) -> list[T]:
         """
         Map over the collection values.
 
@@ -179,7 +171,7 @@ class Collection(Generic[K, V]):
         return len(self._data)
 
 
-class CacheManager(Generic[K, V]):
+class CacheManager[K, V]:
     """
     A cache manager with automatic fetching and LRU-like eviction.
 
@@ -312,7 +304,7 @@ class CacheManager(Generic[K, V]):
         """
         return self.cache.filter(fn)
 
-    def map(self, fn: Callable[[V], T]) -> list[T]:
+    def map[T](self, fn: Callable[[V], T]) -> list[T]:
         """
         Map over the cache values.
 

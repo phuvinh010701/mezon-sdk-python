@@ -79,6 +79,7 @@ DEFAULT_API_KEY = ""
 DEFAULT_SSL = True
 DEFAULT_TIMEOUT_MS = 7000
 DEFAULT_EXPIRED_TIMESPAN_MS = 5 * 60 * 1000
+SESSION_RENEW_BUFFER_S = 30
 DEFAULT_SEND_BULK_INTERVAL = 1000
 DEFAULT_MESSAGE_PER_TIME = 5
 DEFAULT_MMN_API = "https://dong.mezon.ai/mmn-api/"
@@ -187,6 +188,7 @@ class MezonClient:
         self._is_hard_disconnect = False
         self._reconnect_task: asyncio.Task | None = None
         self._callback_tasks: set[asyncio.Task] = set()
+        self._renew_lock = asyncio.Lock()
         self._connected_at = 0.0
         self._unstable_delay: float = RECONNECT_INITIAL_DELAY_S
         self.mmn_client: MmnClient | None = None
@@ -246,6 +248,25 @@ class MezonClient:
             await temp_api_client.close()
         return Session(session)
 
+    async def _get_valid_token(self) -> str:
+        """
+        Get the session token, authenticating again if it is about to expire.
+
+        The socket stays connected: only HTTP requests carry the token.
+
+        Returns:
+            A token that is valid for at least a few seconds
+        """
+        manager = self.session_manager
+        if manager.get_session().is_expired(int(time.time()) + SESSION_RENEW_BUFFER_S):
+            async with self._renew_lock:
+                deadline = int(time.time()) + SESSION_RENEW_BUFFER_S
+                # Another request may have renewed it while this one waited.
+                if manager.get_session().is_expired(deadline):
+                    logger.info("Session token expired, authenticating again")
+                    manager.session = await self.get_session()
+        return manager.get_session().token
+
     async def initialize_managers(self, sock_session: Session) -> None:
         """
         Initialize or reinitialize managers for the client.
@@ -293,6 +314,7 @@ class MezonClient:
         self.session_manager = SessionManager(
             api_client=self.api_client, session=sock_session
         )
+        self.api_client.token_provider = self._get_valid_token
         if not hasattr(self, "channel_manager"):
             self.channel_manager = ChannelManager(
                 api_client=self.api_client,
@@ -474,6 +496,7 @@ class MezonClient:
     async def connect_ai_agent_sse(self, path: str = "api/sse/metadata") -> None:
         if self._agent_sse_task and not self._agent_sse_task.done():
             return
+        self._build_agent_sse_url(path)  # Raises here if not configured
         self._agent_sse_task = asyncio.create_task(self._run_agent_sse(path))
 
     async def disconnect_ai_agent_sse(self) -> None:
@@ -518,7 +541,7 @@ class MezonClient:
 
         try:
             await self._prepare_token_transfer()
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001 - optional, must not fail login
             logger.warning(
                 f"Token transfers are not ready, send_token() will retry: {err!r}"
             )
@@ -898,7 +921,7 @@ class MezonClient:
 
         return await self.api_client.list_quick_menu_access(
             bearer_token=session.token,
-            bot_id=bot_id,
+            bot_id=bot_id if bot_id is not None else self.client_id,
             channel_id=channel_id,
             menu_type=menu_type,
         )
@@ -914,7 +937,7 @@ class MezonClient:
 
         try:
             await self.message_db.save_message(message_raw.to_db_dict())
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001 - the cache is best effort
             logger.warning(f"Failed to save message {message_raw.id}: {err}")
 
         if message_raw.clan_id and message_raw.clan_id != "0":
@@ -922,12 +945,12 @@ class MezonClient:
             if clan:
                 try:
                     await clan.load_channels()
-                except Exception as err:
+                except Exception as err:  # noqa: BLE001 - the cache is best effort
                     logger.warning(f"Failed to load channels: {err}")
 
         try:
             channel = await self.channels.fetch(message_raw.channel_id)
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001 - the cache is best effort
             logger.warning(f"Fetch channel {message_raw.channel_id} failed: {err}")
             channel = None
 
@@ -1452,10 +1475,6 @@ class MezonClient:
         """
         Register a user-defined handler for notification events.
 
-        Default internal behavior (e.g. auto-handling certain notification
-        codes like friend requests) is always active via an auto-bound handler.
-        This method only wires an additional user callback.
-
         Args:
             handler (Callable): Callback to invoke when a notification is received.
         """
@@ -1529,8 +1548,8 @@ class MezonClient:
         return user
 
     async def close_socket(self) -> None:
+        """Close the socket. Event handlers stay registered for a later login."""
         await self.socket_manager.get_socket().close()
-        self.event_manager = EventManager()
 
     def _setup_reconnect_handlers(self) -> None:
         """Setup event handlers for automatic reconnection."""
@@ -1620,7 +1639,7 @@ class MezonClient:
                 self._connected_at = time.monotonic()
                 logger.info("Reconnected successfully!")
                 return
-            except Exception as err:
+            except Exception as err:  # noqa: BLE001 - every failure is retried
                 if self._is_hard_disconnect:
                     return
                 logger.warning(f"Reconnect attempt {attempt} failed: {err!r}")
@@ -1651,10 +1670,7 @@ class MezonClient:
 
         if self._reconnect_task and not self._reconnect_task.done():
             self._reconnect_task.cancel()
-            try:
-                await self._reconnect_task
-            except (asyncio.CancelledError, RuntimeError, Exception):
-                pass
+            await asyncio.wait([self._reconnect_task])
 
         await self.disconnect_ai_agent_sse()
         await self.close_socket()

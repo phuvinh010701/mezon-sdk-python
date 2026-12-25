@@ -55,7 +55,7 @@ class EventManager:
         else:
             bucket.user.append(handler)
 
-    def off(self, event_name: Events, handler: Callable = None) -> None:
+    def off(self, event_name: Events, handler: Callable | None = None) -> None:
         """
         Unregister an event handler.
 
@@ -93,11 +93,8 @@ class EventManager:
         for handler in bucket.sync_default:
             try:
                 handler(*args, **kwargs)
-            except Exception as e:
-                logger.error(
-                    f"Error in sync default handler for '{event_name}': {e}",
-                    exc_info=True,
-                )
+            except Exception:
+                logger.exception(f"Error in sync default handler for '{event_name}'")
 
         if bucket.async_default:
             try:
@@ -122,11 +119,8 @@ class EventManager:
                     )
                 else:
                     handler(*args, **kwargs)
-            except Exception as e:
-                logger.error(
-                    f"Error scheduling user handler for '{event_name}': {e}",
-                    exc_info=True,
-                )
+            except Exception:
+                logger.exception(f"Error scheduling user handler for '{event_name}'")
 
     def _handle_task_exception(self, task: asyncio.Task, event_name: str) -> None:
         """Handle exceptions from background event handler tasks."""
@@ -134,8 +128,8 @@ class EventManager:
             return
         try:
             task.result()
-        except Exception as e:
-            logger.exception(f"Error in async event handler for '{event_name}': {e}")
+        except Exception:
+            logger.exception(f"Error in async event handler for '{event_name}'")
 
     def has_listeners(self, event_name: Events) -> bool:
         """

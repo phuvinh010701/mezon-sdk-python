@@ -132,7 +132,7 @@ class WebSocketAdapterPb(WebSocketAdapter):
             message: Message to send (Envelope or bytes)
 
         Raises:
-            ValueError: If message type is invalid
+            TypeError: If message type is invalid
         """
         if self._socket:
             async with self._rate_limiter:
@@ -141,7 +141,7 @@ class WebSocketAdapterPb(WebSocketAdapter):
                 elif isinstance(message, bytes):
                     await self._socket.send(message)
                 else:
-                    raise ValueError(f"Invalid message type: {type(message)}")
+                    raise TypeError(f"Invalid message type: {type(message)}")
 
     async def close(self) -> None:
         """Close WebSocket connection."""
@@ -149,8 +149,8 @@ class WebSocketAdapterPb(WebSocketAdapter):
             try:
                 await self._socket.close()
                 await self._socket.wait_closed()
-            except Exception as e:
-                logger.error(f"Error closing socket: {e}")
+            except Exception:
+                logger.exception("Error closing socket")
 
     def is_open(self) -> bool:
         """Check if WebSocket is open."""

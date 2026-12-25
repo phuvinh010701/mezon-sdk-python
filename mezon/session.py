@@ -54,8 +54,7 @@ class Session:
             self.user_id: str = str(uid) if uid else ""
 
     def restore_ws_url(self, ws_url: str) -> str:
-        # TODO: Restore the ws url to the correct protocol
-        # for now assume it returns wss:// if not provided
+        # The server may leave the scheme out; its endpoints use TLS.
         if not ws_url.startswith("wss://") and not ws_url.startswith("ws://"):
             ws_url = f"wss://{ws_url}"
         return ws_url
@@ -119,9 +118,9 @@ class Session:
         Restore a session from a dictionary.
 
         Args:
-            session: Session dictionary
+            session: Dictionary with the fields of ``ApiSession``
 
         Returns:
             Session instance
         """
-        return cls(session)
+        return cls(ApiSession.model_validate(session))

@@ -25,6 +25,14 @@ from .constants import (
     TypeMessage,
 )
 
+# Exception imports
+from .exceptions import (
+    MezonError,
+    ServerError,
+    SocketNotConnectedError,
+    UnexpectedResponseError,
+)
+
 # Managers imports
 from .managers import (
     CacheManager,
@@ -72,7 +80,7 @@ from .structures import (
 # Utils imports
 from .utils import disable_logging, enable_logging, get_logger, setup_logger
 
-__all__ = [
+__all__ = [  # noqa: RUF022 - grouped by topic
     # Version
     "__version__",
     # Core
@@ -113,6 +121,11 @@ __all__ = [
     "SocketManager",
     "CacheManager",
     "Collection",
+    # Exceptions
+    "MezonError",
+    "ServerError",
+    "SocketNotConnectedError",
+    "UnexpectedResponseError",
     # Structures
     "Clan",
     "Message",

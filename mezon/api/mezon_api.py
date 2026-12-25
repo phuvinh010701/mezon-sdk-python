@@ -15,10 +15,13 @@ limitations under the License.
 """
 
 import asyncio
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, ClassVar
 
 import aiohttp
 from aiolimiter import AsyncLimiter
+from google.protobuf.empty_pb2 import Empty
+from google.protobuf.wrappers_pb2 import StringValue
 
 from mezon.api.utils import (
     build_body,
@@ -45,12 +48,12 @@ logger = get_logger(__name__)
 
 class MezonApi:
     # REST endpoints (JSON-based)
-    REST_ENDPOINTS = {
+    REST_ENDPOINTS: ClassVar[dict[str, str]] = {
         "authenticate": "/v2/apps/authenticate/token",
     }
 
     # Protobuf RPC endpoints (binary protobuf request/response)
-    RPC_ENDPOINTS = {
+    RPC_ENDPOINTS: ClassVar[dict[str, str]] = {
         "list_clans_descs": "/mezon.api.Mezon/ListClanDescs",
         "list_channel_descs": "/mezon.api.Mezon/ListChannelDescs",
         "create_channel_desc": "/mezon.api.Mezon/CreateChannelDesc",
@@ -64,7 +67,7 @@ class MezonApi:
     }
 
     # Keep ENDPOINTS for backward compatibility during migration
-    ENDPOINTS = {**REST_ENDPOINTS, **RPC_ENDPOINTS}
+    ENDPOINTS: ClassVar[dict[str, str]] = {**REST_ENDPOINTS, **RPC_ENDPOINTS}
 
     DEFAULT_RATE_LIMIT = 1
     DEFAULT_RATE_PERIOD = 1.25
@@ -96,6 +99,9 @@ class MezonApi:
         self.timeout_ms = timeout_ms
         self.client_timeout = aiohttp.ClientTimeout(total=timeout_ms / 1000)
         self._rate_limiter = AsyncLimiter(max_rate=rate_limit, time_period=rate_period)
+        # When set, supplies the token of every bearer request, so that callers
+        # holding the token of an expired session still work.
+        self.token_provider: Callable[[], Awaitable[str]] | None = None
         self._session: aiohttp.ClientSession | None = None
         self._session_lock = asyncio.Lock()
 
@@ -151,6 +157,14 @@ class MezonApi:
             if url_path.startswith(("https://", "http://"))
             else f"{self.base_url}{url_path}"
         )
+        if (
+            self.token_provider
+            and headers
+            and headers.get("Authorization", "").startswith("Bearer ")
+        ):
+            token = await self.token_provider()
+            headers = {**headers, "Authorization": f"Bearer {token}"}
+
         session = await self._get_session()
         async with (
             self._rate_limiter,
@@ -443,28 +457,42 @@ class MezonApi:
         role_id: int,
         request: dict[str, Any],
         options: dict[str, Any] | None = None,
-    ) -> Any:
+    ) -> bool:
         """
         Update a role.
 
         Args:
             token: Bearer token for authentication
             role_id: Role ID to update
-            request: Role update request data
+            request: Role update request data, with any of the fields of
+                ``UpdateRoleRequest``. Text fields left out are not changed.
             options: Additional options for the request
 
         Returns:
-            Any: Update response
+            bool: True once the server accepted the update
         """
+        texts = {
+            name: StringValue(value=request[name])
+            for name in ("title", "color", "role_icon", "description")
+            if request.get(name) is not None
+        }
+        id_lists = {
+            name: request.get(name) or []
+            for name in (
+                "add_user_ids",
+                "active_permission_ids",
+                "remove_user_ids",
+                "remove_permission_ids",
+            )
+        }
         proto_request = api_pb2.UpdateRoleRequest(
             role_id=role_id if role_id else 0,
-            title=request.get("title", ""),
-            color=request.get("color", ""),
-            role_icon=request.get("role_icon", ""),
-            description=request.get("description", ""),
-            display_online=request.get("display_online", 0),
-            allow_mention=request.get("allow_mention", 0),
-            clan_id=request.get("clan_id", 0) if request.get("clan_id") else 0,
+            display_online=request.get("display_online") or 0,
+            allow_mention=request.get("allow_mention") or 0,
+            clan_id=request.get("clan_id") or 0,
+            max_permission_id=request.get("max_permission_id") or 0,
+            **texts,
+            **id_lists,
         )
 
         headers = build_headers(
@@ -472,15 +500,16 @@ class MezonApi:
         )
         body = encode_protobuf(proto_request)
 
-        response = await self.call_api(
+        await self.call_api(
             method="POST",
             url_path=self.RPC_ENDPOINTS["update_role"],
             query_params=None,
             body=body,
             headers=headers,
             accept_binary=True,
+            response_proto_class=Empty,
         )
-        return response
+        return True
 
     async def list_roles(
         self,

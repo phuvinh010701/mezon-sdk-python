@@ -20,7 +20,7 @@ from enum import Enum
 from typing import Any, Literal
 
 from google.protobuf import json_format
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from mezon.protobuf.api import api_pb2
 
@@ -425,8 +425,7 @@ class StartEndIndex(BaseModel):
     start: int | None = Field(default=None, alias="s")
     end: int | None = Field(default=None, alias="e")
 
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class HashtagOnMessage(StartEndIndex):
@@ -436,8 +435,7 @@ class HashtagOnMessage(StartEndIndex):
 
     channel_id: int | None = Field(default=None, alias="channelid")
 
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class EmojiOnMessage(StartEndIndex):
@@ -447,8 +445,7 @@ class EmojiOnMessage(StartEndIndex):
 
     emoji_id: int | None = Field(default=None, alias="emojiid")
 
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class LinkOnMessage(StartEndIndex):
@@ -650,15 +647,8 @@ class MessageComponent(BaseModel):
     component_id: str = Field(alias="id")
     component: dict[str, Any] = Field(default_factory=dict)
 
-    class Config:
-        """
-        Pydantic configuration for message components.
-
-        Allows using ``component_id`` when constructing the model while
-        still serializing the field name as ``id`` for the API payload.
-        """
-
-        populate_by_name = True
+    # Allows constructing with ``component_id``; the API payload uses ``id``.
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class MessageActionRow(BaseModel):
@@ -684,8 +674,7 @@ class ChannelMessageContent(BaseModel):
     embed: list[InteractiveMessageProps] | None = None
     components: list[MessageActionRow] | None = None
 
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class MessagePayLoad(BaseModel):
@@ -1259,8 +1248,7 @@ class ChannelMessage(BaseModel):
     code: int | None = None
     referenced_message: bytes | None = None
 
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
     @property
     def id(self) -> int:
@@ -1307,8 +1295,8 @@ class ChannelMessage(BaseModel):
                     )
                     for m in mention_list.mentions
                 ]
-            except Exception as e:
-                logger.error(f"Failed to decode mentions: {e}")
+            except Exception:
+                logger.exception("Failed to decode mentions")
                 return []
 
         def decode_protobuf_attachments(data: bytes) -> list[ApiMessageAttachment]:
@@ -1331,8 +1319,8 @@ class ChannelMessage(BaseModel):
                     )
                     for a in attachment_list.attachments
                 ]
-            except Exception as e:
-                logger.error(f"Failed to decode attachments: {e}")
+            except Exception:
+                logger.exception("Failed to decode attachments")
                 return []
 
         def decode_protobuf_reactions(data: bytes) -> list[ApiMessageReaction]:
@@ -1355,8 +1343,8 @@ class ChannelMessage(BaseModel):
                     )
                     for r in reaction_list.reactions
                 ]
-            except Exception as e:
-                logger.error(f"Failed to decode reactions: {e}")
+            except Exception:
+                logger.exception("Failed to decode reactions")
                 return []
 
         def decode_protobuf_references(data: bytes) -> list[ApiMessageRef]:
@@ -1381,8 +1369,8 @@ class ChannelMessage(BaseModel):
                     )
                     for r in ref_list.refs
                 ]
-            except Exception as e:
-                logger.error(f"Failed to decode references: {e}")
+            except Exception:
+                logger.exception("Failed to decode references")
                 return []
 
         return cls(
@@ -1511,8 +1499,7 @@ class UserInitData(BaseModel):
     display_name: str = Field(default="")
     dm_channel_id: int = Field(default=0, alias="dmChannelId")
 
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
     @classmethod
     def from_protobuf(
@@ -1703,13 +1690,10 @@ def convert_envelope_to_pydantic(
                 return pydantic_class.from_protobuf(protobuf_message)
             else:
                 return protobuf_to_pydantic(protobuf_message, pydantic_class)
-        except Exception as e:
-            import logging
-
-            logger = logging.getLogger(__name__)
-            logger.error(
-                f"Failed to convert {field_name} to Pydantic: {e}. "
-                f"Falling back to protobuf object."
+        except Exception:
+            logger.exception(
+                f"Failed to convert {field_name} to Pydantic, "
+                f"falling back to protobuf object"
             )
             return protobuf_message
 
