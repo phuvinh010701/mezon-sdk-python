@@ -64,7 +64,8 @@ class TestSocketManager:
         mezon_client = SimpleNamespace(
             client_id=123,
             clans=SimpleNamespace(
-                set=lambda key, value: clan_cache.setdefault(key, value)
+                get=clan_cache.get,
+                set=lambda key, value: clan_cache.setdefault(key, value),
             ),
         )
         manager = SocketManager(

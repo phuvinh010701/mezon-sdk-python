@@ -29,7 +29,7 @@ class TestApiUtils:
         assert bearer_headers["Authorization"] == "Bearer token"
         assert bearer_headers["Accept"] == "application/proto"
         assert bearer_headers["Content-Type"] == "application/proto"
-        assert basic_headers["Authorization"].startswith("Basic ")
+        assert basic_headers["Authorization"] == "Basic dXNlcjpwYXNz"
 
     def test_build_url_body_params_and_security_helpers(self):
         body = build_body(

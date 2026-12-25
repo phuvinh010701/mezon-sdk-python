@@ -35,6 +35,8 @@ class EventManager:
 
     def __init__(self):
         self._buckets: dict[str, _HandlerBucket] = {}
+        # The event loop only keeps weak references to tasks.
+        self._handler_tasks: set[asyncio.Task] = set()
 
     def on(self, event_name: Events, handler: Callable) -> None:
         """
@@ -113,6 +115,8 @@ class EventManager:
             try:
                 if asyncio.iscoroutinefunction(handler):
                     task = asyncio.create_task(handler(*args, **kwargs))
+                    self._handler_tasks.add(task)
+                    task.add_done_callback(self._handler_tasks.discard)
                     task.add_done_callback(
                         lambda t, ev=event_name: self._handle_task_exception(t, ev)
                     )
@@ -126,6 +130,8 @@ class EventManager:
 
     def _handle_task_exception(self, task: asyncio.Task, event_name: str) -> None:
         """Handle exceptions from background event handler tasks."""
+        if task.cancelled():
+            return
         try:
             task.result()
         except Exception as e:

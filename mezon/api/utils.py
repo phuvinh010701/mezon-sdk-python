@@ -50,7 +50,7 @@ def build_headers(
         headers["Authorization"] = f"Bearer {bearer_token}"
     elif basic_auth:
         username, password = basic_auth
-        credentials = base64.b64encode(f"{username}:{password}".encode())
+        credentials = base64.b64encode(f"{username}:{password}".encode()).decode()
         headers["Authorization"] = f"Basic {credentials}"
     return headers
 

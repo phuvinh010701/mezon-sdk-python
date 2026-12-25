@@ -98,7 +98,7 @@ def test_send_with_cid_assigns_integer_cid_to_envelope() -> None:
         task.cancel()
         try:
             await task
-        except TimeoutError:
+        except asyncio.CancelledError:
             pass
 
     asyncio.run(exercise())

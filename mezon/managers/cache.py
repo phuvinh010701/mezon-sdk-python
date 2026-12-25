@@ -202,7 +202,7 @@ class CacheManager(Generic[K, V]):
         self.cache: Collection[K, V] = Collection()
         self._fetcher = fetcher
         self._max_size = max_size if max_size != float("inf") else None
-        self._in_flight: dict[K, asyncio.Future[V]] = {}
+        self._in_flight: dict[K, asyncio.Task[V]] = {}
 
     @property
     def size(self) -> int:
@@ -269,23 +269,27 @@ class CacheManager(Generic[K, V]):
         if existing is not None:
             return existing
 
-        in_flight = self._in_flight.get(id)
-        if in_flight is not None:
-            return await in_flight
+        task = self._in_flight.get(id)
+        if task is None:
+            task = asyncio.create_task(self._fetch_and_store(id))
+            self._in_flight[id] = task
+            task.add_done_callback(lambda _: self._in_flight.pop(id, None))
+        # Shielded so that one cancelled caller does not fail the others.
+        return await asyncio.shield(task)
 
-        future: asyncio.Future[V] = asyncio.get_running_loop().create_future()
-        self._in_flight[id] = future
-        try:
-            fetched = await self._fetcher(id)
-        except BaseException as exc:
-            future.set_exception(exc)
-            raise
-        else:
-            self.set(id, fetched)
-            future.set_result(fetched)
-            return fetched
-        finally:
-            del self._in_flight[id]
+    async def _fetch_and_store(self, id: K) -> V:
+        """
+        Fetch a value and store it in the cache.
+
+        Args:
+            id: The key to fetch
+
+        Returns:
+            The fetched value
+        """
+        fetched = await self._fetcher(id)
+        self.set(id, fetched)
+        return fetched
 
     def first(self) -> V | None:
         """

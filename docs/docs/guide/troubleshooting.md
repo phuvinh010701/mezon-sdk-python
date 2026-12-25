@@ -58,7 +58,7 @@ await channel.send_ephemeral(
 
 ## Token sending fails
 
-`send_token(...)` depends on MMN and ZK clients initialized during `login()`.
+`send_token(...)` depends on MMN and ZK clients initialized during `login()`. If the ZK service is unavailable at that point, `login()` still succeeds with a warning and `send_token(...)` requests the proof again.
 
 Make sure:
 
