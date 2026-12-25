@@ -128,7 +128,7 @@ class MezonApi:
 
         Args:
             method (str): HTTP method
-            url_path (str): API endpoint path
+            url_path (str): API endpoint path, or an absolute URL for another host
             query_params (Optional[dict[str, Any]]): URL query parameters
             body (Optional[str | bytes]): Request body (JSON string or protobuf bytes)
             headers (Optional[dict[str, Any]]): HTTP headers
@@ -146,12 +146,17 @@ class MezonApi:
             response_proto_class,
         )
 
+        url = (
+            url_path
+            if url_path.startswith(("https://", "http://"))
+            else f"{self.base_url}{url_path}"
+        )
         session = await self._get_session()
         async with (
             self._rate_limiter,
             session.request(
                 method,
-                f"{self.base_url}{url_path}",
+                url,
                 params=query_params,
                 data=body,
                 headers=headers,

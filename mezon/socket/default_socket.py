@@ -26,6 +26,7 @@ from mezon.managers.event import EventManager
 from mezon.models import convert_envelope_to_pydantic
 from mezon.protobuf.rtapi import realtime_pb2
 from mezon.protobuf.utils import parse_protobuf
+from mezon.utils.helper import generate_snowflake_id
 from mezon.utils.logger import get_logger
 
 from ..models import (
@@ -53,6 +54,9 @@ T = TypeVar("T", bound=BaseModel)
 PREFIX_RAW = 0xFF
 RAW_HEADER_LENGTH = 7
 CODE_FIN = 0xFF
+
+# Raw API responses carry the cid in 16 bits, so a larger cid can never be matched.
+MAX_CID = 0xFFFF
 
 API_NAME_INDEX = {
     "UpdateChannelMessage": 181,
@@ -99,6 +103,7 @@ class Socket:
         self._raw_streams: dict[int, list[bytes]] = {}
         self._raw_stream_started_at: dict[int, float] = {}
         self._event_tasks: set[asyncio.Task] = set()
+        self._joined_channels: dict[int, dict[str, Any]] = {}
 
         self.adapter = adapter or WebSocketAdapterPb()
 
@@ -117,14 +122,34 @@ class Socket:
 
     def generate_cid(self) -> int:
         """
-        Generate a unique command ID for RPC calls.
+        Generate a command ID for RPC calls.
+
+        IDs cycle through 1..65535, skipping those still awaiting a response.
 
         Returns:
             Command ID as integer
+
+        Raises:
+            RuntimeError: If every command ID is awaiting a response
         """
-        cid = self.next_cid
-        self.next_cid += 1
-        return cid
+        for _ in range(MAX_CID):
+            cid = self.next_cid
+            self.next_cid = 1 if cid >= MAX_CID else cid + 1
+            if cid not in self.cids:
+                return cid
+        raise RuntimeError(f"Too many requests in flight ({MAX_CID})")
+
+    def update_endpoint(self, ws_url: str, use_ssl: bool) -> None:
+        """
+        Set the endpoint used by the next connection.
+
+        Args:
+            ws_url: WebSocket host/path returned by authenticate
+            use_ssl: Whether to use SSL (wss://)
+        """
+        self.ws_url = ws_url
+        self.use_ssl = use_ssl
+        self.websocket_scheme = "wss" if use_ssl else "ws"
 
     def is_open(self) -> bool:
         """
@@ -159,6 +184,7 @@ class Socket:
             except TimeoutError:
                 logger.warning("Timed out waiting for background tasks to cancel")
 
+        self._fail_pending_requests()
         self._heartbeat_task = None
         self._listen_task = None
 
@@ -216,40 +242,14 @@ class Socket:
         try:
             async for message in self.adapter._socket:
                 if isinstance(message, bytes):
-                    api_response = self._parse_api_response(message)
-                    if api_response is not None:
-                        executor = self.cids.get(api_response["cid"])
-                        if executor:
-                            if api_response["code"] != 0:
-                                executor.reject(api_response)
-                            else:
-                                executor.resolve(api_response)
-                        else:
-                            logger.debug(
-                                f"No executor found for api response cid: {api_response['cid']}"
-                            )
-                        continue
-
-                    envelope = parse_protobuf(message)
-                    if envelope.cid:
-                        executor = self.cids.get(envelope.cid)
-                        if executor:
-                            if envelope.HasField("error"):
-                                executor.reject(envelope.error)
-                            else:
-                                executor.resolve(envelope)
-                        else:
-                            logger.debug(f"No executor found for cid: {envelope.cid}")
-                    else:
-                        if self.event_manager:
-                            task = asyncio.create_task(
-                                self._emit_event_from_envelope(envelope)
-                            )
-                            self._event_tasks.add(task)
-                            task.add_done_callback(self._event_tasks.discard)
+                    try:
+                        self._handle_message(message)
+                    except google.protobuf.message.DecodeError as e:
+                        logger.warning(f"Skipping undecodable socket message: {e}")
         except Exception as e:
             logger.warning(f"WebSocket connection lost: {e}")
         finally:
+            self._fail_pending_requests()
             if self.ondisconnect and not self._intentional_close:
                 try:
                     if asyncio.iscoroutinefunction(self.ondisconnect):
@@ -258,6 +258,51 @@ class Socket:
                         asyncio.create_task(asyncio.to_thread(self.ondisconnect, None))
                 except Exception as callback_error:
                     logger.error(f"Error in disconnect callback: {callback_error}")
+
+    def _handle_message(self, message: bytes) -> None:
+        """
+        Route one incoming binary message to its waiting request or to the events.
+
+        Args:
+            message: Raw binary message received from the server
+        """
+        if message[:1] == bytes([PREFIX_RAW]):
+            api_response = self._parse_api_response(message)
+            if api_response is None:
+                return
+            executor = self.cids.get(api_response["cid"])
+            if not executor:
+                logger.debug(
+                    f"No executor found for api response cid: {api_response['cid']}"
+                )
+            elif api_response["code"] != 0:
+                executor.reject(api_response)
+            else:
+                executor.resolve(api_response)
+            return
+
+        envelope = parse_protobuf(message)
+        if envelope.cid:
+            executor = self.cids.get(envelope.cid)
+            if not executor:
+                logger.debug(f"No executor found for cid: {envelope.cid}")
+            elif envelope.HasField("error"):
+                executor.reject(envelope.error)
+            else:
+                executor.resolve(envelope)
+        elif self.event_manager:
+            task = asyncio.create_task(self._emit_event_from_envelope(envelope))
+            self._event_tasks.add(task)
+            task.add_done_callback(self._event_tasks.discard)
+
+    def _fail_pending_requests(self) -> None:
+        """Fail every request still waiting for a response from a lost connection."""
+        for executor in list(self.cids.values()):
+            executor.reject(
+                ConnectionError("Socket disconnected before receiving a response.")
+            )
+        self._raw_streams.clear()
+        self._raw_stream_started_at.clear()
 
     def _parse_api_response(self, message: bytes) -> dict[str, Any] | None:
         """Parse raw chunked API responses returned for api_request_event."""
@@ -319,7 +364,7 @@ class Socket:
         if self._listen_task is None or self._listen_task.done():
             self._listen_task = asyncio.create_task(self._listen())
 
-    def _cleanup_cid(self, cid: str, executor: PromiseExecutor) -> None:
+    def _cleanup_cid(self, cid: int, executor: PromiseExecutor) -> None:
         """
         Cleanup executor and remove from tracking dict.
 
@@ -329,6 +374,8 @@ class Socket:
         """
         if cid in self.cids:
             del self.cids[cid]
+        self._raw_streams.pop(cid, None)
+        self._raw_stream_started_at.pop(cid, None)
         executor.cancel()
 
     async def _ping_pong(self) -> None:
@@ -381,9 +428,11 @@ class Socket:
             timeout_ms: Timeout in milliseconds (defaults to self.send_timeout_ms)
 
         Returns:
-            Response from server (or None on timeout)
+            Response from server
 
         Raises:
+            TimeoutError: If the server does not respond in time
+            ConnectionError: If the connection is lost while waiting
             Exception: If server returns error or socket is not connected
         """
         if not self.adapter.is_open():
@@ -403,7 +452,9 @@ class Socket:
             logger.warning(
                 f"Timeout waiting for response with cid: {cid} (waited {timeout_ms}ms)"
             )
-            self._cleanup_cid(cid, executor)
+            executor.reject(
+                TimeoutError(f"Request with cid {cid} timed out after {timeout_ms}ms")
+            )
 
         executor.set_timeout(timeout_ms / 1000, on_timeout)
 
@@ -412,10 +463,6 @@ class Socket:
             result = await executor.future
 
             return result
-
-        except asyncio.CancelledError:
-            logger.error(f"Request with cid {cid} was cancelled due to timeout")
-            raise TimeoutError(f"Request with cid {cid} timed out after {timeout_ms}ms")
 
         except Exception as e:
             logger.error(f"Error with message cid {cid}: {e}")
@@ -568,7 +615,34 @@ class Socket:
         envelope.channel_join.CopyFrom(channel_join)
 
         await self._send_with_cid(envelope)
+        self._joined_channels[channel_id] = {
+            "clan_id": clan_id,
+            "channel_id": channel_id,
+            "channel_type": channel_type,
+            "is_public": is_public,
+        }
         return channel_join
+
+    async def rejoin_channels(self) -> None:
+        """
+        Join again every channel joined on a previous connection.
+
+        The server forgets channel joins when the connection drops. A channel the
+        server refuses is logged and forgotten; a lost connection is raised.
+        """
+
+        async def rejoin(channel: dict[str, Any]) -> None:
+            try:
+                await self.join_chat(**channel)
+            except (ConnectionError, TimeoutError):
+                raise
+            except Exception as e:
+                logger.warning(f"Could not rejoin channel {channel['channel_id']}: {e}")
+                self._joined_channels.pop(channel["channel_id"], None)
+
+        async with asyncio.TaskGroup() as tg:
+            for channel in list(self._joined_channels.values()):
+                tg.create_task(rejoin(channel))
 
     async def write_chat_message(
         self,
@@ -779,6 +853,11 @@ class Socket:
         topic_id: int | None = None,
         message_id: int | None = None,
     ) -> ChannelMessageAck:
+        # The server stores the id it is given; without one the message gets id 0 and
+        # can never be edited or deleted.
+        if not message_id:
+            message_id = generate_snowflake_id()
+
         ephemeral_message_send = EphemeralMessageBuilder.build(
             receiver_ids=receiver_ids,
             clan_id=clan_id,
@@ -800,12 +879,15 @@ class Socket:
         response = await self._send_envelope_with_field(
             "ephemeral_message_send", ephemeral_message_send
         )
-        return self._handle_response(
+        ack = self._handle_response(
             response,
             "channel_message",
             ChannelMessageAck,
             "Server did not return an ephemeral_message_send acknowledgement.",
         )
+        if not ack.message_id:
+            ack.message_id = message_id
+        return ack
 
     async def leave_chat(
         self,
@@ -831,6 +913,7 @@ class Socket:
             is_public=is_public,
         )
         envelope.channel_leave.CopyFrom(channel_leave)
+        self._joined_channels.pop(channel_id, None)
         await self._send_with_cid(envelope)
 
     async def remove_chat_message(

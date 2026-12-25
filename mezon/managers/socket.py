@@ -53,6 +53,20 @@ class SocketManager:
     def get_socket(self) -> Socket:
         return self.socket
 
+    def update_endpoint(self, ws_url: str, use_ssl: bool, api_client: MezonApi) -> None:
+        """
+        Use the endpoints of a new session for the next connection.
+
+        Args:
+            ws_url: WebSocket host/path returned by authenticate
+            use_ssl: Whether to use SSL (wss://)
+            api_client: API client bound to the new session's API endpoint
+        """
+        self.ws_url = ws_url
+        self.use_ssl = use_ssl
+        self.api_client = api_client
+        self.socket.update_endpoint(ws_url, use_ssl)
+
     async def connect(self, api_session: Session) -> Session:
         """
         Connect or reconnect the socket to the server.
@@ -96,11 +110,18 @@ class SocketManager:
         clans = await self.api_client.list_clans_descs(token)
         clans.clandesc.append(ApiClanDesc(clan_id=0, clan_name=""))
         await self.join_all_clans(clans.clandesc, token)
+        await self.socket.rejoin_channels()
 
     async def join_all_clans(self, clans: list[ApiClanDesc], token: str) -> None:
         async with asyncio.TaskGroup() as tg:
             for clan_desc in clans:
                 tg.create_task(self.socket.join_clan_chat(clan_desc.clan_id))
+
+                existing_clan = self.mezon_client.clans.get(clan_desc.clan_id)
+                if existing_clan:
+                    existing_clan.name = clan_desc.clan_name
+                    existing_clan.refresh_session(self.api_client, token)
+                    continue
 
                 clan = Clan(
                     clan_id=clan_desc.clan_id,

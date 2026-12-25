@@ -90,6 +90,19 @@ class Clan:
         """String representation of the clan."""
         return f"<Clan id={self.id} name={self.name}>"
 
+    def refresh_session(self, api_client: MezonApi, session_token: str) -> None:
+        """
+        Use a new session, keeping the objects that already reference this clan valid.
+
+        Args:
+            api_client: API client of the new session
+            session_token: Token of the new session
+        """
+        self.api_client = api_client
+        self.session_token = session_token
+        # Channels may have changed while disconnected.
+        self._channels_loaded = False
+
     async def load_channels(self) -> None:
         if self._channels_loaded:
             return

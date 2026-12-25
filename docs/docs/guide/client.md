@@ -102,6 +102,8 @@ By default, `login()` enables automatic reconnect:
 await client.login(enable_auto_reconnect=True)
 ```
 
+The client keeps retrying, with exponential backoff (5 to 60 seconds) and jitter, until it reconnects or you call `disconnect()`. Requests in flight when the connection drops fail immediately with `ConnectionError`. Clans and channels joined earlier are joined again.
+
 When reconnecting, the client rebuilds its managers from a fresh session and reconnects the socket. Handlers registered on `client.event_manager` stay attached to the client instance.
 
 ## Shutdown

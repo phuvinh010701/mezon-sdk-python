@@ -113,7 +113,8 @@ class WebSocketAdapterPb(WebSocketAdapter):
             f"&token={token}"
             f"&format=protobuf"
         )
-        logger.debug(f"Connecting to WebSocket server with URL: {url}")
+        # The full URL carries the session token, so it must never be logged.
+        logger.debug(f"Connecting to WebSocket server: {scheme}://{ws_url}")
         self._socket = await websockets.connect(
             url,
             subprotocols=["protobuf"],

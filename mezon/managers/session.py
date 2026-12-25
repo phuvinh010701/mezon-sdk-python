@@ -15,9 +15,10 @@ class SessionManager:
         return self.session
 
     async def authenticate(self, client_id: str | int, client_secret: str) -> Session:
+        # Same credentials as the TypeScript SDK: the API key is the username.
         return await self.api_client.mezon_authenticate(
-            basic_auth_username=client_id,
-            basic_auth_password=client_secret,
+            basic_auth_username=client_secret,
+            basic_auth_password="",
             body=ApiAuthenticateRequest(
                 account=ApiAccountApp(appid=str(client_id), token=client_secret)
             ),

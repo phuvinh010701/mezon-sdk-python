@@ -24,7 +24,7 @@ class TestSessionManager:
 
         assert result == "session"
         kwargs = api_client.mezon_authenticate.await_args.kwargs
-        assert kwargs["basic_auth_username"] == "123"
-        assert kwargs["basic_auth_password"] == "secret"
+        assert kwargs["basic_auth_username"] == "secret"
+        assert kwargs["basic_auth_password"] == ""
         assert kwargs["body"].account.appid == "123"
         assert kwargs["body"].account.token == "secret"
