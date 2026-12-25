@@ -2,6 +2,145 @@
 
 <!-- version list -->
 
+## v1.8.4 (2026-12-25)
+
+### Bug Fixes
+
+- Clear remaining debt in sessions, queries, errors and lint
+  ([`e22f227`](https://github.com/phuvinh010701/mezon-sdk-python/commit/e22f227fd9a9c9b54b812e6ca32af61d63c2a6cc))
+
+- Make connection, reconnect and SSE handling reliable
+  ([`9ea523d`](https://github.com/phuvinh010701/mezon-sdk-python/commit/9ea523da442498d5b1a6face2b135fc5aec3dcbf))
+
+### Chores
+
+- **deps**: Bump aiohttp from 3.14.3 to 3.14.5
+  ([`94b2baa`](https://github.com/phuvinh010701/mezon-sdk-python/commit/94b2baac7ea4e8a9487fb55bd4ac2ff9e092ff9e))
+
+- **deps**: Bump aiolimiter from 1.2.1 to 1.3.0
+  ([`d116251`](https://github.com/phuvinh010701/mezon-sdk-python/commit/d116251ed4758a16df6daa3af0223c8ee8e07821))
+
+- **deps**: Bump protobuf from 7.36.0 to 7.36.2
+  ([`35d5555`](https://github.com/phuvinh010701/mezon-sdk-python/commit/35d5555ef142531dae907c68e8773bbc1aeb1501))
+
+- **deps**: Bump protobuf from 7.36.2 to 7.37.0
+  ([`73ee8d7`](https://github.com/phuvinh010701/mezon-sdk-python/commit/73ee8d7e1abf6013be095fb0d5aa11dccb3a3824))
+
+- **deps**: Bump pydantic from 2.13.4 to 2.13.5
+  ([`36576ce`](https://github.com/phuvinh010701/mezon-sdk-python/commit/36576ce01f5edd7ce880fb19a40be88687501246))
+
+- **deps**: Bump pydantic from 2.13.5 to 2.14.1
+  ([`4bd312f`](https://github.com/phuvinh010701/mezon-sdk-python/commit/4bd312f251cb772a39aaa1cc33b391c04556b56f))
+
+- **deps**: Bump pydantic from 2.14.1 to 2.14.3
+  ([`77bae71`](https://github.com/phuvinh010701/mezon-sdk-python/commit/77bae71b26c0feddb9c41fc8707570438479016b))
+
+- **deps**: Bump pydantic from 2.14.3 to 2.14.4
+  ([`3b5d5a0`](https://github.com/phuvinh010701/mezon-sdk-python/commit/3b5d5a02a73983a19918d54622fb5920f476e318))
+
+- **deps**: Bump pyjwt from 2.13.0 to 2.15.0
+  ([`4c73f7d`](https://github.com/phuvinh010701/mezon-sdk-python/commit/4c73f7dd6b67189a95f7dc00c1327e9d96cf7c01))
+
+- **deps**: Bump pyjwt from 2.15.0 to 2.15.1
+  ([`13da102`](https://github.com/phuvinh010701/mezon-sdk-python/commit/13da1025ae75af3143f1eb5028099156a0c97e08))
+
+- **deps**: Bump tenacity from 9.1.4 to 9.2.1
+  ([`db90319`](https://github.com/phuvinh010701/mezon-sdk-python/commit/db903192436db1ac0d45c68920e27ca024550dfb))
+
+- **deps**: Bump websockets from 17.0.1 to 17.1
+  ([`288c412`](https://github.com/phuvinh010701/mezon-sdk-python/commit/288c412e4bb224890c9a9b15dddf66f1c7b2c488))
+
+- **deps**: Bump websockets from 17.1 to 17.2
+  ([`6ebe02b`](https://github.com/phuvinh010701/mezon-sdk-python/commit/6ebe02b00405f31919353d19adcb218de091c329))
+
+- **deps**: Bump websockets from 17.2 to 17.3
+  ([`a659b4f`](https://github.com/phuvinh010701/mezon-sdk-python/commit/a659b4fb31a923f54416e071961f4da679fd9f41))
+
+- **deps**: Bump websockets from 17.3 to 17.4
+  ([`6aad678`](https://github.com/phuvinh010701/mezon-sdk-python/commit/6aad678fdb664b9087e60e2fcb032df60dbcce82))
+
+- **deps**: Update mkdocs-material requirement from >=9.7.7 to >=9.8.0
+  ([`e91001f`](https://github.com/phuvinh010701/mezon-sdk-python/commit/e91001f3fde64b6eb9ba1f06eea03773099ac79c))
+
+- **deps**: Update mkdocs-material requirement from >=9.8.0 to >=9.8.2
+  ([`82d98c4`](https://github.com/phuvinh010701/mezon-sdk-python/commit/82d98c46353886fbca0028747440eacdc054bb3e))
+
+- **deps**: Update mkdocs-material requirement from >=9.8.2 to >=9.8.3
+  ([`c132cad`](https://github.com/phuvinh010701/mezon-sdk-python/commit/c132cade9e32850212a347774c1cda5b8dce7c71))
+
+- **deps-dev**: Bump build from 1.5.1 to 1.6.0
+  ([`2b2dee8`](https://github.com/phuvinh010701/mezon-sdk-python/commit/2b2dee8b43182ef986acdfd96822d61265814687))
+
+- **deps-dev**: Bump build from 1.6.0 to 1.6.1
+  ([`2b175c8`](https://github.com/phuvinh010701/mezon-sdk-python/commit/2b175c818fb722b803e6f82151e3d427ac9257ec))
+
+- **deps-dev**: Bump fastapi from 0.141.1 to 0.143.0
+  ([`7cac479`](https://github.com/phuvinh010701/mezon-sdk-python/commit/7cac479ccf392863148e050a8ee4a47004a1bbca))
+
+- **deps-dev**: Bump fastapi from 0.143.0 to 0.143.2
+  ([`dec7cbe`](https://github.com/phuvinh010701/mezon-sdk-python/commit/dec7cbe657d88cef2356cffec4812321558c123e))
+
+- **deps-dev**: Bump fastapi from 0.143.2 to 0.162.0
+  ([`c4b4f03`](https://github.com/phuvinh010701/mezon-sdk-python/commit/c4b4f03491a2d328e9bf8282f83e3db9f4de0f07))
+
+- **deps-dev**: Bump fastapi from 0.162.0 to 0.165.0
+  ([`9ac9e9f`](https://github.com/phuvinh010701/mezon-sdk-python/commit/9ac9e9ff85b5df4f9a9fb90643a91987e501eb43))
+
+- **deps-dev**: Bump fastapi from 0.165.0 to 0.168.3
+  ([`6e0f5d7`](https://github.com/phuvinh010701/mezon-sdk-python/commit/6e0f5d7804092dfbb296856e6be07e89dfb2a57a))
+
+- **deps-dev**: Bump pytest from 9.0.3 to 9.2.0
+  ([`b3159d3`](https://github.com/phuvinh010701/mezon-sdk-python/commit/b3159d3856d77ba4b6a9ffb7ac65e73e3515794c))
+
+- **deps-dev**: Bump pytest-asyncio from 1.4.0 to 1.4.1
+  ([`3796e03`](https://github.com/phuvinh010701/mezon-sdk-python/commit/3796e03cc5aab0121f2201cfd51fa82ef4403b50))
+
+- **deps-dev**: Bump pytest-asyncio from 1.4.1 to 1.4.1.post1
+  ([`b8490e5`](https://github.com/phuvinh010701/mezon-sdk-python/commit/b8490e578d841f06d1e0d2739728226e4bef2ec9))
+
+- **deps-dev**: Bump pytest-asyncio from 1.4.1.post1 to 1.5.0
+  ([`27a6b27`](https://github.com/phuvinh010701/mezon-sdk-python/commit/27a6b2766daf76537571a043e0c373fdfb9b656f))
+
+- **deps-dev**: Bump python-dotenv from 1.2.3 to 1.2.4
+  ([`da999ce`](https://github.com/phuvinh010701/mezon-sdk-python/commit/da999ce9e81b3237bf4f5667521fbe94a9cad857))
+
+- **deps-dev**: Bump python-semantic-release from 10.5.3 to 10.6.2
+  ([`1e6f5d8`](https://github.com/phuvinh010701/mezon-sdk-python/commit/1e6f5d8b4523a6780ec6385dcd2668061c29f956))
+
+- **deps-dev**: Bump python-semantic-release from 10.6.2 to 10.7.0
+  ([`1060bf1`](https://github.com/phuvinh010701/mezon-sdk-python/commit/1060bf156fede0a80c1c511a90c0ebebf71e86e1))
+
+- **deps-dev**: Bump ruff from 0.16.10 to 0.17.1
+  ([`957fb2b`](https://github.com/phuvinh010701/mezon-sdk-python/commit/957fb2b01154fb2111753b654a008fdb688157e2))
+
+- **deps-dev**: Bump ruff from 0.16.4 to 0.16.9
+  ([`872e870`](https://github.com/phuvinh010701/mezon-sdk-python/commit/872e870d0a7afbd775c109b6e354e08b19e1a13c))
+
+- **deps-dev**: Bump ruff from 0.16.9 to 0.16.10
+  ([`df1e328`](https://github.com/phuvinh010701/mezon-sdk-python/commit/df1e3284ffcf1afb6eac03dffd6d63a27b9986b4))
+
+- **deps-dev**: Bump ruff from 0.17.1 to 0.17.2
+  ([`7e0cf9b`](https://github.com/phuvinh010701/mezon-sdk-python/commit/7e0cf9be276b23f21c950f621aacdaede9e15c6d))
+
+- **deps-dev**: Bump ruff from 0.17.2 to 0.17.3
+  ([`ce095b0`](https://github.com/phuvinh010701/mezon-sdk-python/commit/ce095b02bd1f9a8b1414bc9dc49f67f6491d9c77))
+
+- **deps-dev**: Bump ruff from 0.17.3 to 0.17.4
+  ([`f2a245a`](https://github.com/phuvinh010701/mezon-sdk-python/commit/f2a245ad0a49ac07bf54f6b2afb36c875cbae1f5))
+
+- **deps-dev**: Bump ruff from 0.17.4 to 0.17.6
+  ([`93df62f`](https://github.com/phuvinh010701/mezon-sdk-python/commit/93df62f72df59f1c363bf14de6b25ace1a40d2bf))
+
+- **deps-dev**: Bump ruff from 0.17.6 to 0.17.8
+  ([`c642562`](https://github.com/phuvinh010701/mezon-sdk-python/commit/c6425623e53b99399b6a6b079bfcfe8973f3441e))
+
+- **deps-dev**: Bump uvicorn from 0.52.4 to 0.54.0
+  ([`ccec589`](https://github.com/phuvinh010701/mezon-sdk-python/commit/ccec589f406f8c3915098522d829ab9dbd86d467))
+
+- **deps-dev**: Bump uvicorn from 0.54.0 to 0.58.0
+  ([`0cd633d`](https://github.com/phuvinh010701/mezon-sdk-python/commit/0cd633d1142f426753498e38c6708cbc1e3d3a3f))
+
+
 ## v1.8.3 (2026-08-28)
 
 ### Bug Fixes
